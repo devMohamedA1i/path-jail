@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import stat
 import tarfile
 import zipfile
 from pathlib import Path
@@ -10,6 +11,10 @@ from pathlib import Path
 
 class PathJailError(ValueError):
     pass
+
+
+def _is_zip_symlink(member: zipfile.ZipInfo) -> bool:
+    return stat.S_ISLNK(member.external_attr >> 16)
 
 
 def resolve_within(root, untrusted_path):
@@ -36,6 +41,8 @@ def safe_extract_zip(archive_path, destination):
     extracted = []
     with zipfile.ZipFile(archive_path) as archive:
         for member in archive.infolist():
+            if _is_zip_symlink(member):
+                raise PathJailError(f"symlink member is not allowed: {member.filename}")
             if member.is_dir():
                 continue
             target = resolve_within(dest, member.filename)
@@ -52,10 +59,10 @@ def safe_extract_tar(archive_path, destination):
     extracted = []
     with tarfile.open(archive_path) as archive:
         for member in archive.getmembers():
-            if not member.isfile():
-                continue
             if member.issym() or member.islnk():
                 raise PathJailError(f"link members are not allowed: {member.name}")
+            if not member.isfile():
+                continue
             target = resolve_within(dest, member.name)
             source = archive.extractfile(member)
             if source is None:
@@ -75,10 +82,12 @@ def audit_archive(archive_path):
             for member in archive.infolist():
                 if not is_within(".", member.filename) or ".." in Path(member.filename).parts:
                     issues.append(f"unsafe zip member: {member.filename}")
+                if _is_zip_symlink(member):
+                    issues.append(f"link member: {member.filename}")
     elif tarfile.is_tarfile(path):
         with tarfile.open(path) as archive:
             for member in archive.getmembers():
-                if ".." in Path(member.name).parts:
+                if not is_within(".", member.name) or ".." in Path(member.name).parts:
                     issues.append(f"unsafe tar member: {member.name}")
                 if member.issym() or member.islnk():
                     issues.append(f"link member: {member.name}")
